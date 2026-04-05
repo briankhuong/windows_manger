@@ -419,9 +419,20 @@ class WindowService {
     const pid = chromeInstance.pid;
     let hwnd = null;
     
+// Polling handle with 25 attempts
     for (let attempt = 0; attempt < 25; attempt++) {
-      hwnd = await this._getWindowHandleFromPid(pid);
-      if (hwnd) break;
+      let tempHwnd = await this._getWindowHandleFromPid(pid);
+      
+      if (tempHwnd) {
+        // Verify it is the actual graphical browser window and not a hidden Chrome background window
+        const rect = this._getWindowRect(tempHwnd);
+        
+        // A real window will have dimensions. Phantom windows are usually 0x0.
+        if (rect && (rect.right - rect.left) > 100 && (rect.bottom - rect.top) > 100) {
+          hwnd = tempHwnd;
+          break; // Found the REAL window, exit the loop
+        }
+      }
       await new Promise(resolve => setTimeout(resolve, 1000));
     }
     
