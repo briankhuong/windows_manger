@@ -1,0 +1,25 @@
+node_modules
+dist
+out
+.DS_Store
+.eslintcache
+*.log*
+/src/main/server/window-api/build/
+
+# Playwright
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
+# Generated type definitions
+src/renderer/auto-imports.d.ts
+src/renderer/components.d.ts
+
+# Build output
+window-api/build/
+
+# Chrome user data (cache, sessions, databases)
+chrome_data/
+
+# Log files
+logs/
