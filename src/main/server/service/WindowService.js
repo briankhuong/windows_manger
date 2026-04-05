@@ -74,7 +74,7 @@ class WindowService {
     
     // Core property to hold the singleton download promise
     this.browserDownloadPromise = null;
-    this.chromePath = null; // Will be set dynamically
+    this.chromePath = null; 
 
     this.HOST = "127.0.0.1";
 
@@ -93,7 +93,7 @@ class WindowService {
 
   /**
    * Ensures the standalone Chrome for Testing binary is downloaded and ready.
-   * Uses a singleton promise so 5 concurrent environments don't download it 5 times.
+   * Uses a singleton promise so concurrent environments don't download it multiple times.
    */
   async ensureBrowser() {
     if (this.chromePath && fs.existsSync(this.chromePath)) {
@@ -104,21 +104,21 @@ class WindowService {
       this.browserDownloadPromise = (async () => {
         try {
           const cacheDir = path.join(app.getPath('userData'), 'browser-core');
-          logger.info('Checking for Standalone Chrome for Testing. Downloading if missing (this happens once)...');
+          logger.info('Checking for Standalone Chrome for Testing. Downloading if missing...');
           
           WSService.broadcast({ type: "notification", data: { msg: "Checking browser core files... Please wait." } });
 
           const browserInfo = await install({
             cacheDir,
             browser: Browser.CHROME,
-            buildId: '123.0.6312.122', // A highly stable, known-good build
+            buildId: '123.0.6312.122', 
           });
           
           logger.info(`Standalone browser ready at: ${browserInfo.executablePath}`);
           return browserInfo.executablePath;
         } catch (err) {
           logger.error(`Browser download failed: ${err.message}`);
-          this.browserDownloadPromise = null; // Allow retry on failure
+          this.browserDownloadPromise = null; 
           throw err;
         }
       })();
@@ -322,6 +322,47 @@ class WindowService {
         await this.winDB.update(id, { dir: profileDir });
       }
 
+      // Scaffold JSON files to bypass setup.exe collision and first-run screens
+      try {
+        const firstRunPath = path.join(profileDir, "First Run");
+        if (!fs.existsSync(firstRunPath)) {
+          fs.writeFileSync(firstRunPath, ""); 
+        }
+
+        const localStatePath = path.join(profileDir, "Local State");
+        if (!fs.existsSync(localStatePath)) {
+          fs.writeFileSync(localStatePath, JSON.stringify({
+            browser: { has_seen_welcome_page: true }
+          }));
+        }
+
+        const defaultDirPath = path.join(profileDir, "Default");
+        if (!fs.existsSync(defaultDirPath)) {
+          fs.mkdirSync(defaultDirPath, { recursive: true });
+        }
+        
+        const preferencesPath = path.join(defaultDirPath, "Preferences");
+        if (!fs.existsSync(preferencesPath)) {
+          fs.writeFileSync(preferencesPath, JSON.stringify({
+            browser: { has_seen_welcome_page: true, custom_chrome_frame: true },
+            distribution: { skip_first_run_ui: true, show_welcome_page: false, make_chrome_default_for_user: false }
+          }));
+        }
+      } catch (e) {
+        logger.error(`Failed to scaffold Chrome preferences JSON: ${e.message}`);
+      }
+
+      const isMac = process.platform === "darwin";
+      if (isMac) {
+        try {
+          execSync(`chmod -R 755 "${cachePathDir}"`);
+        } catch (error) {
+          logger.error(`Failed to set permissions: ${error}`);
+          release();
+          return null;
+        }
+      }
+
       await this.winDB.update(id, { status: 100 });
       
     } catch (err) {
@@ -348,7 +389,6 @@ class WindowService {
     let proxyServer;
     let ipInfo;
     
-    // Obtain the core browser path (downloads if missing)
     let chromeEXE;
     try {
       chromeEXE = await this.ensureBrowser();
@@ -382,6 +422,60 @@ class WindowService {
       await this.winDB.update(wid, { fingerprint: fingerprint });
     }
 
+    // Dynamic Welcome Tab Generation
+    const welcomeHtmlPath = path.join(profileDir, "welcome.html");
+    const welcomeHtmlContent = `
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <title>[${winData.name}]</title>
+        <style>
+            body {
+                display: flex;
+                justify-content: center;
+                align-items: center;
+                height: 100vh;
+                margin: 0;
+                background-color: #f8f9fa;
+                font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            }
+            .container {
+                text-align: center;
+                padding: 50px;
+                background: white;
+                border-radius: 16px;
+                box-shadow: 0 10px 30px rgba(0,0,0,0.05);
+                border: 1px solid #edf2f7;
+            }
+            h1 {
+                color: #2b6cb0;
+                margin: 0;
+                font-size: 3.5rem;
+                letter-spacing: -1px;
+            }
+            p {
+                color: #718096;
+                font-size: 1.2rem;
+                margin-top: 15px;
+            }
+        </style>
+    </head>
+    <body>
+        <div class="container">
+            <h1>${winData.name}</h1>
+            <p>Environment isolated and ready.</p>
+        </div>
+    </body>
+    </html>
+    `;
+    
+    try {
+        fs.writeFileSync(welcomeHtmlPath, welcomeHtmlContent);
+    } catch (e) {
+        logger.error(`Failed to write welcome tab HTML: ${e.message}`);
+    }
+
     const launchParamter = [
       `--remote-debugging-port=${chromePort}`,
       `--user-data-dir=${profileDir}`,
@@ -404,6 +498,9 @@ class WindowService {
       launchParamter.push(`--timezone=${ipInfo.timezone}`);
     }
 
+    // Pass the welcome HTML file directly as the startup URL
+    launchParamter.push(`file:///${welcomeHtmlPath.replace(/\\/g, '/')}`);
+
     let chromeInstance;
     try {
       chromeInstance = spawn(chromeEXE, launchParamter);
@@ -419,7 +516,7 @@ class WindowService {
     const pid = chromeInstance.pid;
     let hwnd = null;
     
-// Polling handle with 25 attempts
+    // Polling handle with 25 attempts & Phantom Window Validator
     for (let attempt = 0; attempt < 25; attempt++) {
       let tempHwnd = await this._getWindowHandleFromPid(pid);
       
@@ -427,7 +524,7 @@ class WindowService {
         // Verify it is the actual graphical browser window and not a hidden Chrome background window
         const rect = this._getWindowRect(tempHwnd);
         
-        // A real window will have dimensions. Phantom windows are usually 0x0.
+        // A real window will have dimensions. Phantom windows are usually 0x0 or very small.
         if (rect && (rect.right - rect.left) > 100 && (rect.bottom - rect.top) > 100) {
           hwnd = tempHwnd;
           break; // Found the REAL window, exit the loop
