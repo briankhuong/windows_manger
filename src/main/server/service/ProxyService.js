@@ -1,34 +1,26 @@
 import axios from "axios";
-
 import { HttpsProxyAgent } from "https-proxy-agent";
-
 import { SocksProxyAgent } from "socks-proxy-agent";
-
 import geoip from "geoip-lite";
-
 import { countryToLangMap, PIN_URL } from '../constants/index'
-
-
 import { ProxyDB } from "../db/ProxyDB";
 import WSService from "./WSService";
 import { dbDao } from '../db/DbDao'
 import logger from "../../logger/logger";
 
-
 /**
- 代理功能相关的服务类
- 代理状态检查
- 代理转发
+ * Service class related to proxy functions
+ * Proxy status check
+ * Proxy forwarding
  */
 export class ProxyService {
 
   constructor() {
     this.proxydb = new ProxyDB();
-
   }
 
   /**
-   * 批量测试
+   * Batch test
    * @param ids
    * @returns {Promise<void>}
    */
@@ -42,47 +34,43 @@ export class ProxyService {
   }
 
   /**
-   * 单个测试
-   * @param proxy  代理信息
-   * @param toinfo true获取ip详细信息
+   * Single test
+   * @param proxy  Proxy info
+   * @param toinfo true to get detailed IP info
    * @returns {Promise<{pings: *[], ipInfo: {}}>}
    */
   async testProxy(proxy, toinfo = false) {
-    let agent = undefined;
-    let requestProxy = undefined;
     let result = { ipInfo: {}, pings: [], checkStatus: 0, updatedAt: 0 };
 
-    const type = proxy.type.toLowerCase();
-    if (type === "socks5") {
-      const agentInfo = this.getAgent(proxy);
-      agent = agentInfo.agent;
-    } else {
-      requestProxy = this.getRequestProxy(proxy);
-    }
+    // ALWAYS use the robust tunneling agents, regardless of HTTP or SOCKS5
+    const agentInfo = this.getAgent(proxy);
+    const agent = agentInfo.agent;
 
     let ipMsg;
     if (toinfo) {
-      //在线获取IP信息
+      // Get IP info online
       ipMsg = await this.getIpInfo(proxy.ip);
       result.ipInfo = ipMsg;
     } else {
-      //本地获取IP信息
+      // Get IP info locally
       ipMsg = await this.getGeoipIpInfo(proxy.ip);
       result.ipInfo = ipMsg;
     }
+    
     let count = 0;
     for (const pin of PIN_URL) {
       const startTime = Date.now();
       try {
         const response = await axios.get(pin.url, {
-          proxy: type !== "socks5" ? requestProxy : undefined,
+          proxy: false, // Bypass Axios's broken built-in proxy handler completely
           timeout: 5000,
-          httpAgent: agent,
+          httpAgent: agent, // Use our explicit tunneling agent instead
           httpsAgent: agent
         });
 
         const endTime = Date.now();
         const elapsedTime = endTime - startTime; // Calculate the time taken for the request
+        
         if (response.status === 200) {
           count = count + 1;
           result.pings.push({
@@ -99,7 +87,7 @@ export class ProxyService {
           });
         }
       } catch (e) {
-        logger.error(`代理IP网络检测 ip:${proxy.ip}, ping:${pin.n} 失败`, e.message);
+        logger.error(`Proxy IP network detection ip:${proxy.ip}, ping:${pin.n} failed`, e.message);
         const endTime = Date.now();
         const elapsedTime = endTime - startTime;
         result.pings.push({
@@ -111,42 +99,10 @@ export class ProxyService {
       }
     }
 
-    // //模拟数据
-    // let count = -1;
-    // result.pings = [
-    //   {
-    //     name: "谷歌",
-    //     status: "failed",
-    //     reason: "timeout of 5000ms exceeded",
-    //     elapsedTime: 7524
-    //   },
-    //   {
-    //     name: "推特",
-    //     status: "failed",
-    //     reason: "connect ETIMEDOUT 38.153.152.244:9594",
-    //     elapsedTime: 21038
-    //   },
-    //   {
-    //     name: "DC",
-    //     status: "failed",
-    //     reason: "timeout of 5000ms exceeded",
-    //     elapsedTime: 7104
-    //   },
-    //   {
-    //     name: "电报",
-    //     status: "failed",
-    //     reason: "connect ETIMEDOUT 38.153.152.244:9594",
-    //     elapsedTime: 21034
-    //   }
-    // ];
-    //
-    // await new Promise(resolve => setTimeout(resolve, 5000));
-    //模拟数据结束
-
-
     let checkStatus = count > 0 ? 1 : -1;
     result.checkStatus = checkStatus;
-    //若有ID，则更新
+    
+    // If there is an ID, update it
     if (proxy.id) {
       let data;
       if (toinfo) {
@@ -178,26 +134,23 @@ export class ProxyService {
     return result;
   }
 
-
   /**
-   * 获取Ip信息
+   * Get IP info
    * @param ip
    * @returns {Promise<void>}
    */
-
   async getIpInfo(ip) {
-
     if (ip) {
       try {
-        // 调用 ip-api.com，指定返回经纬度字段
+        // Call ip-api.com, specify return latitude and longitude fields
         const response = await axios.get(`http://ip-api.com/json/${ip}?fields=status,message,countryCode,country,regionName,city,timezone,lat,lon`);
         const data = response.data;
-        // 检查查询是否成功
+        // Check if the query is successful
         if (data.status !== "success") {
-          throw new Error(data.message || "ip-api.com 查询失败");
+          throw new Error(data.message || "ip-api.com query failed");
         }
-        const lang = this.getLanguage(data.countryCode); //语言
-        // 整合结果（包含经纬度）
+        const lang = this.getLanguage(data.countryCode); // Language
+        // Integrate results (including latitude and longitude)
         return {
           ip: ip,
           gateway: "ip-api.com",
@@ -205,19 +158,19 @@ export class ProxyService {
           country: data.country,
           location: `${data.country}, ${data.regionName}, ${data.city}`,
           timezone: data.timezone,
-          latitude: data.lat,  // 纬度（WGS84 坐标系）
-          longitude: data.lon,  // 经度（WGS84 坐标系）
+          latitude: data.lat,  // Latitude (WGS84 coordinate system)
+          longitude: data.lon,  // Longitude (WGS84 coordinate system)
           countryCN: lang.name,
           language: lang.code
         };
       } catch (error) {
         try {
-          logger.error(`使用ip-api查询异常  error: ${error.message}`);
-          //ipapi.co（免费）
+          logger.error(`ip-api query exception error: ${error.message}`);
+          // ipapi.co (free)
           const response = await axios.get(`https://ipapi.co/${ip}/json/`);
           const data = response.data;
           if (data && data.timezone) {
-            const lang = this.getLanguage(data.country); //语言
+            const lang = this.getLanguage(data.country); // Language
             return {
               ip: ip,
               gateway: "ipapi.co",
@@ -225,14 +178,14 @@ export class ProxyService {
               country: data.country_name,
               location: `${data.country_name}, ${data.region}, ${data.city}`,
               timezone: data.timezone,
-              latitude: data.latitude,  // 纬度（WGS84 坐标系）
-              longitude: data.longitude,  // 经度（WGS84 坐标系）
+              latitude: data.latitude,  // Latitude (WGS84 coordinate system)
+              longitude: data.longitude,  // Longitude (WGS84 coordinate system)
               countryCN: lang.name,
               language: lang.code
             };
           }
         } catch (e) {
-          logger.error(`使用ipapi.co查询异常  error: ${error.message}`);
+          logger.error(`ipapi.co query exception error: ${error.message}`);
           return await this.getGeoipIpInfo(ip);
         }
       }
@@ -240,11 +193,10 @@ export class ProxyService {
     return null;
   }
 
-
   async getGeoipIpInfo(ip) {
-    //再失败则使用本地
+    // If it fails again, use local
     const data = geoip.lookup(ip);
-    const lang = this.getLanguage(data.country); //语言
+    const lang = this.getLanguage(data.country); // Language
     return {
       ip: ip,
       gateway: "geoip",
@@ -252,8 +204,8 @@ export class ProxyService {
       country: data.country,
       location: `${data.country}, ${data.region}, ${data.city}`,
       timezone: data.timezone,
-      latitude: data.ll[0],  // 纬度（WGS84 坐标系）
-      longitude: data.ll[1],  // 经度（WGS84 坐标系）
+      latitude: data.ll[0],  // Latitude (WGS84 coordinate system)
+      longitude: data.ll[1],  // Longitude (WGS84 coordinate system)
       countryCN: lang.name,
       language: lang.code
     };
@@ -265,12 +217,13 @@ export class ProxyService {
       if (data) {
         return data;
       } else {
-        logger.error(`getLanguage获取undefined : ${country}`);
+        logger.error(`getLanguage got undefined : ${country}`);
       }
     }
-    return { code: "en-US", name: "美国" };
+    return { code: "en-US", name: "United States" };
   }
 
+  // NOTE: getRequestProxy is no longer used by Axios, but left intact for compatibility if used elsewhere
   getRequestProxy(proxy) {
     if (!proxy) return;
     return {
@@ -284,8 +237,7 @@ export class ProxyService {
     };
   };
 
-
-//获取代理的请求头
+  // Get proxy request headers (Constructs the proper tunneling agent)
   getAgent(proxy) {
     let agent;
     let agentField = "httpsAgent";
@@ -298,18 +250,12 @@ export class ProxyService {
           agentField = "httpsAgent";
           break;
         case "http":
-          agent = new HttpsProxyAgent(
-            proxy.account ? `http://${proxy.account}:${proxy.password}@${proxy.ip}:${proxy.port}` : `http://${proxy.ip}:${proxy.port}`
-          );
-          agentField = "httpAgent";
-          break;
         case "https":
           agent = new HttpsProxyAgent(
             proxy.account ? `http://${proxy.account}:${proxy.password}@${proxy.ip}:${proxy.port}` : `http://${proxy.ip}:${proxy.port}`
           );
-          agentField = "httpsAgent";
+          agentField = "httpsAgent"; // Axios relies on httpsAgent for tunneling to HTTPS targets
           break;
-
         default:
           break;
       }
@@ -320,4 +266,3 @@ export class ProxyService {
     };
   }
 }
-
